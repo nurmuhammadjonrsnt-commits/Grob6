@@ -34,6 +34,7 @@ CARD_HOLDER = os.getenv("CARD_HOLDER", "")
 
 GOLD_PRICE = 110
 PROMO_DISCOUNT = 5
+SUPPORT_USERNAME = "@Nurmuhammad_33"
 
 DB_FILE = Path(__file__).with_name("shop.db")
 
@@ -114,6 +115,7 @@ def db():
 
 def init_db():
     with db() as con:
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS wallets (
                 user_id INTEGER PRIMARY KEY,
@@ -174,22 +176,26 @@ def init_db():
         """)
 
         for code, limit in PROMO_LIMITS.items():
-            con.execute("""
+            con.execute(
+                """
                 INSERT OR IGNORE INTO promos(code, max_uses)
                 VALUES (?, ?)
-            """, (code, limit))
+                """,
+                (code, limit),
+            )
 
 
 def ensure_wallet(user_id):
     with db() as con:
-        con.execute("""
-            INSERT OR IGNORE INTO wallets(user_id)
-            VALUES (?)
-        """, (user_id,))
+        con.execute(
+            "INSERT OR IGNORE INTO wallets(user_id) VALUES (?)",
+            (user_id,),
+        )
 
 
 def get_wallet(user_id):
     ensure_wallet(user_id)
+
     with db() as con:
         return con.execute(
             "SELECT * FROM wallets WHERE user_id=?",
@@ -206,17 +212,20 @@ def get_order(order_id):
 
 
 def update_order(order_id, **values):
-    if not values:
-        return
-
     allowed = {
-        "status", "price", "promo_code", "details"
+        "status",
+        "price",
+        "promo_code",
+        "details",
     }
 
-    if not set(values).issubset(allowed):
+    if not values or not set(values).issubset(allowed):
         raise ValueError("Noto‘g‘ri order ustuni")
 
-    columns = ", ".join(f"{key}=?" for key in values)
+    columns = ", ".join(
+        f"{key}=?" for key in values
+    )
+
     params = list(values.values()) + [order_id]
 
     with db() as con:
@@ -232,8 +241,15 @@ def create_order(user, kind, item, quantity, price):
     with db() as con:
         cur = con.execute("""
             INSERT INTO orders (
-                user_id, username, kind, item, quantity,
-                original_price, price, status, created_at
+                user_id,
+                username,
+                kind,
+                item,
+                quantity,
+                original_price,
+                price,
+                status,
+                created_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
@@ -251,22 +267,32 @@ def create_order(user, kind, item, quantity, price):
         return cur.lastrowid
 
 
+ACTIVE_RESERVATION_STATUSES = (
+    "awaiting_market",
+    "market_review",
+    "awaiting_game_details",
+    "details_sent",
+    "delivery_pending",
+)
+
+
 def available_balance(user_id):
     wallet = get_wallet(user_id)
 
+    placeholders = ",".join(
+        "?" for _ in ACTIVE_RESERVATION_STATUSES
+    )
+
     with db() as con:
-        reserved = con.execute("""
+        reserved = con.execute(
+            f"""
             SELECT COALESCE(SUM(price), 0) AS total
             FROM orders
             WHERE user_id=?
-            AND status IN (
-                'awaiting_market',
-                'market_review',
-                'awaiting_game_details',
-                'details_sent',
-                'delivery_pending'
-            )
-        """, (user_id,)).fetchone()["total"]
+            AND status IN ({placeholders})
+            """,
+            (user_id, *ACTIVE_RESERVATION_STATUSES),
+        ).fetchone()["total"]
 
     return wallet["balance"] - reserved
 
@@ -288,7 +314,24 @@ def complete_order(order_id):
             (order["user_id"],),
         ).fetchone()
 
-        if not wallet or wallet["balance"] < order["price"]:
+        if not wallet:
+            return False
+
+        placeholders = ",".join(
+            "?" for _ in ACTIVE_RESERVATION_STATUSES
+        )
+
+        reserved = con.execute(
+            f"""
+            SELECT COALESCE(SUM(price), 0) AS total
+            FROM orders
+            WHERE user_id=?
+            AND status IN ({placeholders})
+            """,
+            (order["user_id"], *ACTIVE_RESERVATION_STATUSES),
+        ).fetchone()["total"]
+
+        if wallet["balance"] < reserved:
             return False
 
         con.execute("""
@@ -305,45 +348,30 @@ def complete_order(order_id):
         ))
 
         con.execute("""
-            UPDATE orders SET status='delivered'
+            UPDATE orders
+            SET status='delivered'
             WHERE id=?
         """, (order_id,))
 
         if order["promo_code"]:
-            con.execute("""
-                UPDATE promos SET used=used+1
-                WHERE code=?
-            """, (order["promo_code"],))
+            con.execute(
+                "UPDATE promos SET used=used+1 WHERE code=?",
+                (order["promo_code"],),
+            )
 
             con.execute("""
                 INSERT OR IGNORE INTO promo_claims(user_id, code)
                 VALUES (?, ?)
-            """, (order["user_id"], order["promo_code"]))
+            """, (
+                order["user_id"],
+                order["promo_code"],
+            ))
 
         return True
 
 
-# ==================================================
-# YORDAMCHI FUNKSIYALAR
-# ==================================================
-
 def money(value):
     return f"{int(value):,}".replace(",", " ")
-
-
-async def send_sticker(bot, user_id):
-    with db() as con:
-        row = con.execute(
-            "SELECT value FROM settings WHERE key='order_sticker'"
-        ).fetchone()
-
-    if not row:
-        return
-
-    try:
-        await bot.send_sticker(user_id, row["value"])
-    except Exception:
-        logger.exception("Stiker yuborilmadi")
 
 
 # ==================================================
@@ -361,20 +389,35 @@ MAIN_MENU = ReplyKeyboardMarkup(
 )
 
 
+def cancel_input_keyboard():
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "❌ Bekor qilish",
+            callback_data="cancel_input",
+        )
+    ]])
+
+
 def order_keyboard(order_id):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(
-            "🎟 Promokod kiritish",
-            callback_data=f"promo:{order_id}",
-        )],
-        [InlineKeyboardButton(
-            "✅ Buyurtmani tasdiqlash",
-            callback_data=f"confirm:{order_id}",
-        )],
-        [InlineKeyboardButton(
-            "❌ Bekor qilish",
-            callback_data=f"cancel:{order_id}",
-        )],
+        [
+            InlineKeyboardButton(
+                "🎟 Promokod kiritish",
+                callback_data=f"promo:{order_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "✅ Buyurtmani tasdiqlash",
+                callback_data=f"confirm:{order_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "❌ Bekor qilish",
+                callback_data=f"cancel:{order_id}",
+            )
+        ],
     ])
 
 
@@ -414,12 +457,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
         f"💎 STANDOFF 2 GOLD SHOP 💎\n\n"
-        f"Assalomu alaykum! Botimizga xush kelibsiz!\n\n"
+        "Assalomu alaykum! Botimizga xush kelibsiz!\n\n"
         f"{GOLD} 1 Gold = {GOLD_PRICE} so‘m\n"
         f"{FIRE} Tezkor buyurtmalar\n"
         f"{CHECK} Qulay va ishonchli xizmat\n\n"
-        f"👇 Kerakli bo‘limni tanlang.\n\n"
-        f"{MESSAGE} Yordam: @qzumasnxy",
+        "👇 Kerakli bo‘limni tanlang.\n\n"
+        f"{MESSAGE} Yordam: {SUPPORT_USERNAME}",
         reply_markup=MAIN_MENU,
     )
 
@@ -436,8 +479,10 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👤 SIZNING PROFILINGIZ\n\n"
         f"🆔 ID: <code>{user.id}</code>\n"
         f"💰 Balans: {money(wallet['balance'])} so‘m\n"
-        f"{GOLD} Jami xarid qilingan Gold: {money(wallet['total_gold'])} G\n"
-        f"💸 Jami sarflangan pul: {money(wallet['total_spent'])} so‘m",
+        f"{GOLD} Jami xarid qilingan Gold: "
+        f"{money(wallet['total_gold'])} G\n"
+        f"💸 Jami sarflangan pul: "
+        f"{money(wallet['total_spent'])} so‘m",
         reply_markup=MAIN_MENU,
     )
 
@@ -454,14 +499,15 @@ async def topup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"{PAYMENT} HISOBNI TO‘LDIRISH\n\n"
         "Qancha pul kiritmoqchisiz?\n"
         "Summani raqam bilan yuboring.\n\n"
-        "Masalan: 100000"
+        "Masalan: 100000",
+        reply_markup=cancel_input_keyboard(),
     )
 
 
 async def send_topup_card(message):
     if not UZCARD_NUMBER or not CARD_HOLDER:
         await message.reply_text(
-            "To‘lov ma’lumotlari sozlanmagan. Admin bilan bog‘laning: @qzumasnxy"
+            f"To‘lov ma’lumotlari sozlanmagan. Admin: {SUPPORT_USERNAME}"
         )
         return
 
@@ -485,7 +531,8 @@ async def gold_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"{GOLD} GOLD XARID QILISH\n\n"
         f"1 Gold = {GOLD_PRICE} so‘m\n\n"
         "Qancha Gold olmoqchisiz?\n"
-        "Miqdorni raqam bilan yuboring."
+        "Miqdorni raqam bilan yuboring.",
+        reply_markup=cancel_input_keyboard(),
     )
 
 
@@ -494,7 +541,8 @@ async def show_order(message, order):
 
     if order["promo_code"]:
         promo_text = (
-            f"\n{PROMO} Promokod: {html.escape(order['promo_code'])}"
+            f"\n{PROMO} Promokod: "
+            f"{html.escape(order['promo_code'])}"
             f"\n{FIRE} Chegirma: {PROMO_DISCOUNT}%"
         )
 
@@ -502,7 +550,8 @@ async def show_order(message, order):
         f"🧾 BUYURTMA #{order['id']}\n\n"
         f"{GOLD if order['kind'] == 'gold' else PASS} "
         f"Mahsulot: {html.escape(order['item'])}\n"
-        f"💵 Asl narx: {money(order['original_price'])} so‘m"
+        f"💵 Asl narx: "
+        f"{money(order['original_price'])} so‘m"
         f"{promo_text}\n\n"
         f"{PAYMENT} To‘lov: {money(order['price'])} so‘m\n\n"
         "Buyurtmani davom ettirish uchun tasdiqlang.",
@@ -512,10 +561,14 @@ async def show_order(message, order):
 
 async def create_gold_order(update, context, quantity):
     if quantity <= 0 or quantity > 100000:
-        await update.message.reply_text("Gold miqdorini to‘g‘ri kiriting.")
+        await update.message.reply_text(
+            "Gold miqdorini to‘g‘ri kiriting.",
+            reply_markup=cancel_input_keyboard(),
+        )
         return
 
     price = quantity * GOLD_PRICE
+
     order_id = create_order(
         update.effective_user,
         "gold",
@@ -525,7 +578,11 @@ async def create_gold_order(update, context, quantity):
     )
 
     context.user_data.clear()
-    await show_order(update.message, get_order(order_id))
+
+    await show_order(
+        update.message,
+        get_order(order_id),
+    )
 
 
 # ==================================================
@@ -536,38 +593,46 @@ async def pass_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
 
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(
-            "GOLD PASS — 139 999 so‘m",
-            callback_data="pass:GOLD PASS",
-        )],
-        [InlineKeyboardButton(
-            "GOLD PASS+ — 229 999 so‘m",
-            callback_data="pass:GOLD PASS+",
-        )],
-        [InlineKeyboardButton(
-            "⭐ LVL PASS",
-            callback_data="pass:LVL MENU",
-        )],
+        [
+            InlineKeyboardButton(
+                "GOLD PASS — 139 999 so‘m",
+                callback_data="pass:GOLD PASS",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "GOLD PASS+ — 229 999 so‘m",
+                callback_data="pass:GOLD PASS+",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⭐ LVL PASS",
+                callback_data="pass:LVL MENU",
+            )
+        ],
     ])
 
     await update.message.reply_text(
-        f"{PASS} GOLD PASS VA LVL PASS\n\nMahsulotni tanlang:",
+        f"{PASS} GOLD PASS VA LVL PASS\n\n"
+        "Mahsulotni tanlang:",
         reply_markup=keyboard,
     )
 
 
 async def create_pass_order(query, item):
-    price = PASS_PRICES[item]
-
     order_id = create_order(
         query.from_user,
         "pass",
         item,
         0,
-        price,
+        PASS_PRICES[item],
     )
 
-    await show_order(query.message, get_order(order_id))
+    await show_order(
+        query.message,
+        get_order(order_id),
+    )
 
 
 # ==================================================
@@ -577,7 +642,26 @@ async def create_pass_order(query, item):
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+
     data = query.data
+
+    # KIRITISH JARAYONINI BEKOR QILISH
+    if data == "cancel_input":
+        context.user_data.clear()
+
+        try:
+            await query.message.edit_reply_markup(
+                reply_markup=None
+            )
+        except Exception:
+            pass
+
+        await context.bot.send_message(
+            query.from_user.id,
+            f"{CANCEL} Amal bekor qilindi.",
+            reply_markup=MAIN_MENU,
+        )
+        return
 
     # PASS TANLASH
     if data.startswith("pass:"):
@@ -587,14 +671,36 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text(
                 f"{PASS} LVL PASS TANLANG",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("+1 LVL — 19 000 so‘m", callback_data="pass:+1 LVL")],
-                    [InlineKeyboardButton("+10 LVL — 135 000 so‘m", callback_data="pass:+10 LVL")],
-                    [InlineKeyboardButton("+20 LVL — 259 000 so‘m", callback_data="pass:+20 LVL")],
-                    [InlineKeyboardButton("+45 LVL — 449 000 so‘m", callback_data="pass:+45 LVL")],
+                    [
+                        InlineKeyboardButton(
+                            "+1 LVL — 19 000 so‘m",
+                            callback_data="pass:+1 LVL",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "+10 LVL — 135 000 so‘m",
+                            callback_data="pass:+10 LVL",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "+20 LVL — 259 000 so‘m",
+                            callback_data="pass:+20 LVL",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "+45 LVL — 449 000 so‘m",
+                            callback_data="pass:+45 LVL",
+                        )
+                    ],
                 ]),
             )
+
         elif item in PASS_PRICES:
             await create_pass_order(query, item)
+
         return
 
     # PROMOKOD KIRITISH
@@ -605,14 +711,22 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not order or order["user_id"] != query.from_user.id:
             return
 
-        if order["kind"] != "gold" or order["status"] != "awaiting_confirmation":
-            await query.message.reply_text("Bu buyurtmaga promokod qo‘shib bo‘lmaydi.")
+        if (
+            order["kind"] != "gold"
+            or order["status"] != "awaiting_confirmation"
+        ):
+            await query.message.reply_text(
+                "Bu buyurtmaga promokod qo‘shib bo‘lmaydi."
+            )
             return
 
         context.user_data["state"] = "promo_code"
         context.user_data["promo_order_id"] = order_id
 
-        await query.message.reply_text("Promokodingizni yuboring. Bekor qilish: /bekor")
+        await query.message.reply_text(
+            "Promokodingizni yuboring.",
+            reply_markup=cancel_input_keyboard(),
+        )
         return
 
     # BUYURTMANI TASDIQLASH
@@ -624,20 +738,29 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if order["status"] != "awaiting_confirmation":
-            await query.message.reply_text("Bu buyurtma allaqachon qayta ishlanmoqda.")
+            await query.message.reply_text(
+                "Bu buyurtma allaqachon qayta ishlanmoqda."
+            )
             return
 
-        if available_balance(order["user_id"]) < order["price"]:
+        available = available_balance(order["user_id"])
+
+        if available < order["price"]:
             await query.message.reply_text(
                 f"{CANCEL} Balansingiz yetarli emas.\n"
                 f"Kerak: {money(order['price'])} so‘m\n"
-                f"Mavjud: {money(get_wallet(order['user_id'])['balance'])} so‘m\n\n"
+                f"Mavjud balans: "
+                f"{money(get_wallet(order['user_id'])['balance'])} so‘m\n\n"
                 "Hisobingizni to‘ldiring."
             )
             return
 
         if order["kind"] == "gold":
-            update_order(order_id, status="awaiting_market")
+            update_order(
+                order_id,
+                status="awaiting_market",
+            )
+
             market_price = order["quantity"] * 1.25 + 0.33
 
             await context.bot.send_photo(
@@ -648,21 +771,30 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "🎮 Marketga quyidagi skinni qo‘ying:\n\n"
                     "🔫 G22 Adam (Nakleykali)\n"
                     f"{GOLD} Narx: {market_price:.2f}\n\n"
-                    "Skinni joylaganingizdan keyin screenshot yuboring."
+                    "Skinni joylaganingizdan keyin "
+                    "screenshot yuboring."
                 ),
             )
+
         else:
-            update_order(order_id, status="awaiting_game_details")
+            update_order(
+                order_id,
+                status="awaiting_game_details",
+            )
+
             await context.bot.send_message(
                 order["user_id"],
                 f"{CHECK} Buyurtmangiz qabul qilindi!\n\n"
-                "O‘yindagi ID raqamingiz va nikingizni bitta xabarda yuboring.",
+                "O‘yindagi ID raqamingiz va nikingizni "
+                "bitta xabarda yuboring.",
             )
 
-        await query.message.reply_text(f"{CHECK} #{order_id} buyurtma qabul qilindi.")
+        await query.message.reply_text(
+            f"{CHECK} #{order_id} buyurtma qabul qilindi."
+        )
         return
 
-    # BEKOR QILISH
+    # BUYURTMANI BEKOR QILISH
     if data.startswith("cancel:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -671,10 +803,18 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if order["status"] != "awaiting_confirmation":
-            await query.message.reply_text("Bu buyurtmani hozir bekor qilib bo‘lmaydi.")
+            await query.message.reply_text(
+                "Bu buyurtma tasdiqlangandan keyin jarayonga o‘tgan. "
+                "Bekor qilish uchun admin bilan bog‘laning: "
+                + SUPPORT_USERNAME
+            )
             return
 
-        update_order(order_id, status="cancelled")
+        update_order(
+            order_id,
+            status="cancelled",
+        )
+
         await query.message.reply_text(
             f"{CANCEL} Buyurtma bekor qilindi.",
             reply_markup=MAIN_MENU,
@@ -691,6 +831,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         with db() as con:
             con.execute("BEGIN IMMEDIATE")
+
             topup = con.execute(
                 "SELECT * FROM topups WHERE id=?",
                 (topup_id,),
@@ -699,29 +840,37 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not topup or topup["status"] != "payment_review":
                 return
 
-            con.execute("""
-                INSERT OR IGNORE INTO wallets(user_id)
-                VALUES (?)
-            """, (topup["user_id"],))
+            con.execute(
+                "INSERT OR IGNORE INTO wallets(user_id) VALUES (?)",
+                (topup["user_id"],),
+            )
 
-            con.execute("""
-                UPDATE wallets SET balance=balance+?
+            con.execute(
+                """
+                UPDATE wallets
+                SET balance=balance+?
                 WHERE user_id=?
-            """, (topup["amount"], topup["user_id"]))
+                """,
+                (topup["amount"], topup["user_id"]),
+            )
 
-            con.execute("""
-                UPDATE topups SET status='completed'
-                WHERE id=?
-            """, (topup_id,))
+            con.execute(
+                "UPDATE topups SET status='completed' WHERE id=?",
+                (topup_id,),
+            )
+
+        wallet = get_wallet(topup["user_id"])
 
         await context.bot.send_message(
             topup["user_id"],
             f"{CHECK} Hisobingiz to‘ldirildi!\n"
             f"Qo‘shildi: {money(topup['amount'])} so‘m\n"
-            f"Balans: {money(get_wallet(topup['user_id'])['balance'])} so‘m",
+            f"Balans: {money(wallet['balance'])} so‘m",
         )
 
-        await query.message.reply_text(f"{CHECK} Hisob to‘ldirildi.")
+        await query.message.reply_text(
+            f"{CHECK} Hisob to‘ldirildi."
+        )
         return
 
     # HISOB TO‘LDIRISHNI RAD ETISH
@@ -744,12 +893,16 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await context.bot.send_message(
             topup["user_id"],
-            f"{CANCEL} Hisob to‘ldirish so‘rovingiz rad etildi. Admin: @qzumasnxy",
+            f"{CANCEL} Hisob to‘ldirish so‘rovingiz rad etildi. "
+            f"Admin: {SUPPORT_USERNAME}",
         )
-        await query.message.reply_text("Hisob to‘ldirish rad etildi.")
+
+        await query.message.reply_text(
+            "Hisob to‘ldirish rad etildi."
+        )
         return
 
-    # MARKET FEYK
+    # MARKET SCREENSHOT FEYK
     if data.startswith("fake:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -757,14 +910,20 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not order or order["status"] != "market_review":
             return
 
-        update_order(order_id, status="awaiting_market")
+        update_order(
+            order_id,
+            status="awaiting_market",
+        )
 
         await context.bot.send_message(
             order["user_id"],
             f"{CANCEL} Screenshot qabul qilinmadi.\n"
             "Iltimos, skinni tekshirib, yangi screenshot yuboring.",
         )
-        await query.message.reply_text("Screenshot qayta so‘raldi.")
+
+        await query.message.reply_text(
+            "Screenshot qayta so‘raldi."
+        )
         return
 
     # SKIN YOKI PASS YETKAZISH
@@ -775,14 +934,22 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not order:
             return
 
-        if order["status"] != "market_review" and order["status"] != "details_sent":
+        if order["status"] not in (
+            "market_review",
+            "details_sent",
+        ):
             return
 
-        update_order(order_id, status="delivery_pending")
+        update_order(
+            order_id,
+            status="delivery_pending",
+        )
+
         context.user_data["admin_delivery_order"] = order_id
 
         await query.message.reply_text(
-            f"📸 #{order_id} buyurtma uchun mijozga yuboriladigan rasmni yuboring."
+            f"📸 #{order_id} buyurtma uchun "
+            "mijozga yuboriladigan rasmni yuboring."
         )
         return
 
@@ -797,14 +964,25 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ADMIN MIJOZGA RASM YUBORADI
     if user.id == ADMIN_ID:
-        order_id = context.user_data.get("admin_delivery_order")
+        order_id = context.user_data.get(
+            "admin_delivery_order"
+        )
 
         if order_id:
             order = get_order(order_id)
 
-            if not order or order["status"] != "delivery_pending":
-                context.user_data.pop("admin_delivery_order", None)
-                await message.reply_text("Buyurtma topilmadi yoki holati o‘zgargan.")
+            if (
+                not order
+                or order["status"] != "delivery_pending"
+            ):
+                context.user_data.pop(
+                    "admin_delivery_order",
+                    None,
+                )
+
+                await message.reply_text(
+                    "Buyurtma topilmadi yoki holati o‘zgargan."
+                )
                 return
 
             try:
@@ -813,43 +991,63 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     from_chat_id=message.chat_id,
                     message_id=message.message_id,
                 )
+
             except Exception:
                 logger.exception("Mijozga rasm yuborilmadi")
-                await message.reply_text("Rasm yuborilmadi. Qayta urinib ko‘ring.")
+
+                await message.reply_text(
+                    "Rasm yuborilmadi. Qayta urinib ko‘ring."
+                )
                 return
 
             if not complete_order(order_id):
                 await message.reply_text(
-                    "Yetkazib berish yakunlanmadi. Balans yoki buyurtma holatini tekshiring."
+                    "Yetkazib berish yakunlanmadi. "
+                    "Balans yoki buyurtma holatini tekshiring."
                 )
                 return
 
             await context.bot.send_message(
                 order["user_id"],
-                f"{DELIVERY} Buyurtmangiz muvaffaqiyatli yetkazib berildi!\n\n"
+                f"{DELIVERY} Buyurtmangiz muvaffaqiyatli "
+                "yetkazib berildi!\n\n"
                 "Xaridingiz uchun rahmat!",
                 reply_markup=MAIN_MENU,
             )
 
-            context.user_data.pop("admin_delivery_order", None)
-            await message.reply_text(f"{CHECK} #{order_id} buyurtma yakunlandi.")
+            context.user_data.pop(
+                "admin_delivery_order",
+                None,
+            )
+
+            await message.reply_text(
+                f"{CHECK} #{order_id} buyurtma yakunlandi."
+            )
             return
 
-        await message.reply_text("Avval admin panelidagi yetkazib berish tugmasini bosing.")
+        await message.reply_text(
+            "Avval admin panelidagi yetkazib berish tugmasini bosing."
+        )
         return
 
-    # MIJOZNING HISOB TO‘LDIRISH CHEKI
+    # MIJOZ HISOB TO‘LDIRISH CHEKI
     with db() as con:
         topup = con.execute("""
             SELECT * FROM topups
-            WHERE user_id=? AND status='awaiting_receipt'
-            ORDER BY id DESC LIMIT 1
+            WHERE user_id=?
+            AND status='awaiting_receipt'
+            ORDER BY id DESC
+            LIMIT 1
         """, (user.id,)).fetchone()
 
     if topup:
         with db() as con:
             con.execute(
-                "UPDATE topups SET status='payment_review' WHERE id=?",
+                """
+                UPDATE topups
+                SET status='payment_review'
+                WHERE id=?
+                """,
                 (topup["id"],),
             )
 
@@ -863,24 +1061,32 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Summa: {money(topup['amount'])} so‘m\n"
                 f"So‘rov: #{topup['id']}"
             ),
-            reply_markup=payment_admin_keyboard(topup["id"]),
+            reply_markup=payment_admin_keyboard(
+                topup["id"]
+            ),
         )
 
         await message.reply_text(
-            f"{CHECK} Chek adminga yuborildi. Tekshiruvni kuting."
+            f"{CHECK} Chek adminga yuborildi. "
+            "Tekshiruvni kuting."
         )
         return
 
-    # MIJOZNING GOLD SCREENSHOTI
+    # MIJOZ GOLD SCREENSHOTI
     with db() as con:
         order = con.execute("""
             SELECT * FROM orders
-            WHERE user_id=? AND status='awaiting_market'
-            ORDER BY id DESC LIMIT 1
+            WHERE user_id=?
+            AND status='awaiting_market'
+            ORDER BY id DESC
+            LIMIT 1
         """, (user.id,)).fetchone()
 
     if order:
-        update_order(order["id"], status="market_review")
+        update_order(
+            order["id"],
+            status="market_review",
+        )
 
         await context.bot.send_photo(
             ADMIN_ID,
@@ -891,15 +1097,21 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Mijoz ID: {user.id}\n"
                 f"Gold: {order['quantity']} G"
             ),
-            reply_markup=market_admin_keyboard(order["id"]),
+            reply_markup=market_admin_keyboard(
+                order["id"]
+            ),
         )
 
         await message.reply_text(
-            f"{CHECK} Screenshot adminga yuborildi. Tekshiruvni kuting."
+            f"{CHECK} Screenshot adminga yuborildi. "
+            "Tekshiruvni kuting."
         )
         return
 
-    await message.reply_text("Faol buyurtma topilmadi.", reply_markup=MAIN_MENU)
+    await message.reply_text(
+        "Faol buyurtma topilmadi.",
+        reply_markup=MAIN_MENU,
+    )
 
 
 # ==================================================
@@ -916,10 +1128,13 @@ async def sticker_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         con.execute("""
             INSERT INTO settings(key, value)
             VALUES ('order_sticker', ?)
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            ON CONFLICT(key)
+            DO UPDATE SET value=excluded.value
         """, (sticker_id,))
 
-    await update.message.reply_text("Buyurtma stikeri saqlandi!")
+    await update.message.reply_text(
+        "Buyurtma stikeri saqlandi!"
+    )
 
 
 # ==================================================
@@ -931,13 +1146,38 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     value = message.text.strip()
 
+    # MENYU TUGMALARI
+    if value in (
+        "💳 Hisobni to‘ldirish",
+        "👤 Profil",
+        "🪙 Gold xarid qilish",
+        "🎟️ Gold Pass sotib olish",
+    ):
+        context.user_data.clear()
+
+        if value == "💳 Hisobni to‘ldirish":
+            await topup_start(update, context)
+
+        elif value == "👤 Profil":
+            await profile(update, context)
+
+        elif value == "🪙 Gold xarid qilish":
+            await gold_start(update, context)
+
+        else:
+            await pass_start(update, context)
+
+        return
+
+    # GOLD PASS ID VA NICK
     if user.id != ADMIN_ID:
-        # GOLD PASS ID VA NICK
         with db() as con:
             pass_order = con.execute("""
                 SELECT * FROM orders
-                WHERE user_id=? AND status='awaiting_game_details'
-                ORDER BY id DESC LIMIT 1
+                WHERE user_id=?
+                AND status='awaiting_game_details'
+                ORDER BY id DESC
+                LIMIT 1
             """, (user.id,)).fetchone()
 
         if pass_order:
@@ -963,23 +1203,37 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ]]),
             )
 
-            await message.reply_text("Ma’lumotlaringiz adminga yuborildi.")
+            await message.reply_text(
+                "Ma’lumotlaringiz adminga yuborildi."
+            )
             return
 
     # PROMOKOD
     if context.user_data.get("state") == "promo_code":
-        order_id = context.user_data.get("promo_order_id")
+        order_id = context.user_data.get(
+            "promo_order_id"
+        )
+
         order = get_order(order_id) if order_id else None
 
-        if not order or order["status"] != "awaiting_confirmation":
+        if (
+            not order
+            or order["status"] != "awaiting_confirmation"
+        ):
             context.user_data.clear()
-            await message.reply_text("Buyurtma topilmadi. Qaytadan boshlang.")
+
+            await message.reply_text(
+                "Buyurtma topilmadi. Qaytadan boshlang."
+            )
             return
 
         code = value.upper().replace(" ", "")
 
         if code not in PROMO_LIMITS:
-            await message.reply_text("Promokod noto‘g‘ri.")
+            await message.reply_text(
+                "Promokod noto‘g‘ri. Qayta yuboring yoki bekor qiling.",
+                reply_markup=cancel_input_keyboard(),
+            )
             return
 
         with db() as con:
@@ -994,45 +1248,87 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             """, (user.id, code)).fetchone()
 
             if previous:
-                await message.reply_text("Siz bu promokoddan avval foydalangansiz.")
+                await message.reply_text(
+                    "Siz bu promokoddan avval foydalangansiz."
+                )
                 return
 
-            if not promo or promo["used"] >= promo["max_uses"]:
-                await message.reply_text("Promokod aktivatsiyalari tugagan.")
+            if (
+                not promo
+                or promo["used"] >= promo["max_uses"]
+            ):
+                await message.reply_text(
+                    "Promokod aktivatsiyalari tugagan."
+                )
                 return
 
             if order["promo_code"]:
-                await message.reply_text("Bu buyurtmada promokod mavjud.")
+                await message.reply_text(
+                    "Bu buyurtmada promokod mavjud."
+                )
                 return
 
             discounted = (
-                order["original_price"] * (100 - PROMO_DISCOUNT) + 50
+                order["original_price"]
+                * (100 - PROMO_DISCOUNT)
+                + 50
             ) // 100
 
             con.execute("""
-                UPDATE orders SET promo_code=?, price=?
+                UPDATE orders
+                SET promo_code=?, price=?
                 WHERE id=?
-            """, (code, discounted, order_id))
+            """, (
+                code,
+                discounted,
+                order_id,
+            ))
 
         context.user_data.clear()
-        await show_order(message, get_order(order_id))
+
+        await show_order(
+            message,
+            get_order(order_id),
+        )
         return
 
     # HISOB TO‘LDIRISH SUMMASI
     if context.user_data.get("state") == "topup_amount":
         try:
             amount = int(value)
+
         except ValueError:
-            await message.reply_text("Summani faqat raqam bilan yuboring.")
+            await message.reply_text(
+                "Summani faqat raqam bilan yuboring.",
+                reply_markup=cancel_input_keyboard(),
+            )
             return
 
         if amount < 1000 or amount > 100000000:
-            await message.reply_text("Summani to‘g‘ri kiriting.")
+            await message.reply_text(
+                "Summani to‘g‘ri kiriting.",
+                reply_markup=cancel_input_keyboard(),
+            )
+            return
+
+        if not UZCARD_NUMBER or not CARD_HOLDER:
+            await message.reply_text(
+                f"To‘lov ma’lumotlari sozlanmagan. "
+                f"Admin: {SUPPORT_USERNAME}",
+                reply_markup=MAIN_MENU,
+            )
+
+            context.user_data.clear()
             return
 
         with db() as con:
             cur = con.execute("""
-                INSERT INTO topups(user_id, amount, status, created_at)
+                INSERT INTO topups(
+                    user_id,
+                    amount,
+                    status,
+                    created_at
+                )
                 VALUES (?, ?, 'awaiting_receipt', ?)
             """, (
                 user.id,
@@ -1040,10 +1336,14 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 datetime.now().isoformat(timespec="seconds"),
             ))
 
+            topup_id = cur.lastrowid
+
         context.user_data.clear()
+
         await send_topup_card(message)
+
         await message.reply_text(
-            f"To‘ldirish so‘rovi: #{cur.lastrowid}\n"
+            f"To‘ldirish so‘rovi: #{topup_id}\n"
             f"Summa: {money(amount)} so‘m\n\n"
             "To‘lov chekini yuboring."
         )
@@ -1053,28 +1353,19 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("state") == "gold_quantity":
         try:
             quantity = int(value)
+
         except ValueError:
-            await message.reply_text("Gold miqdorini faqat raqam bilan yuboring.")
+            await message.reply_text(
+                "Gold miqdorini faqat raqam bilan yuboring.",
+                reply_markup=cancel_input_keyboard(),
+            )
             return
 
-        await create_gold_order(update, context, quantity)
-        return
-
-    # MENYU
-    if value == "💳 Hisobni to‘ldirish":
-        await topup_start(update, context)
-        return
-
-    if value == "👤 Profil":
-        await profile(update, context)
-        return
-
-    if value == "🪙 Gold xarid qilish":
-        await gold_start(update, context)
-        return
-
-    if value == "🎟️ Gold Pass sotib olish":
-        await pass_start(update, context)
+        await create_gold_order(
+            update,
+            context,
+            quantity,
+        )
         return
 
     await message.reply_text(
@@ -1084,13 +1375,14 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ==================================================
-# BEKOR QILISH
+# /BEKOR
 # ==================================================
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
+
     await update.message.reply_text(
-        "Amal bekor qilindi.",
+        f"{CANCEL} Amal bekor qilindi.",
         reply_markup=MAIN_MENU,
     )
 
@@ -1117,7 +1409,9 @@ async def promo_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Qolgan: {promo['max_uses'] - promo['used']}\n"
         )
 
-    await update.message.reply_text("\n".join(lines))
+    await update.message.reply_text(
+        "\n".join(lines)
+    )
 
 
 # ==================================================
@@ -1148,25 +1442,52 @@ def main():
     app = (
         Application.builder()
         .token(BOT_TOKEN)
-        .defaults(Defaults(parse_mode=ParseMode.HTML))
+        .defaults(
+            Defaults(parse_mode=ParseMode.HTML)
+        )
         .build()
     )
 
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("bekor", cancel_command))
-    app.add_handler(CommandHandler("promolar", promo_admin))
-
-    app.add_handler(CallbackQueryHandler(callback_handler))
-    app.add_handler(MessageHandler(filters.Sticker.ALL, sticker_handler))
-    app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler)
+        CommandHandler("start", start)
+    )
+
+    app.add_handler(
+        CommandHandler("bekor", cancel_command)
+    )
+
+    app.add_handler(
+        CommandHandler("promolar", promo_admin)
+    )
+
+    app.add_handler(
+        CallbackQueryHandler(callback_handler)
+    )
+
+    app.add_handler(
+        MessageHandler(filters.Sticker.ALL, sticker_handler)
+    )
+
+    app.add_handler(
+        MessageHandler(filters.PHOTO, photo_handler)
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            text_handler,
+        )
     )
 
     app.add_error_handler(error_handler)
 
-    logger.info("Yangi eSPORTSuz Gold Shop ishga tushdi.")
-    app.run_polling(drop_pending_updates=False)
+    logger.info(
+        "eSPORTSuz Gold Shop ishga tushdi."
+    )
+
+    app.run_polling(
+        drop_pending_updates=False
+    )
 
 
 if __name__ == "__main__":
