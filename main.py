@@ -60,6 +60,9 @@ PASS_PRICES = {
     "+45 LVL": 449000,
 }
 
+# PREMIUM EMOJI ID
+DIAMOND = '<tg-emoji emoji-id="5303352671376277742">✳️</tg-emoji>'
+
 EMOJI = {
     "fire": ("5424972470023104089", "🔥"),
     "gold": ("5391043405205759499", "💰"),
@@ -115,7 +118,6 @@ def db():
 
 def init_db():
     with db() as con:
-
         con.execute("""
             CREATE TABLE IF NOT EXISTS wallets (
                 user_id INTEGER PRIMARY KEY,
@@ -456,7 +458,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_wallet(update.effective_user.id)
 
     await update.message.reply_text(
-        f"💎 STANDOFF 2 GOLD SHOP 💎\n\n"
+        f"{DIAMOND} STANDOFF 2 GOLD SHOP {DIAMOND}\n\n"
         "Assalomu alaykum! Botimizga xush kelibsiz!\n\n"
         f"{GOLD} 1 Gold = {GOLD_PRICE} so‘m\n"
         f"{FIRE} Tezkor buyurtmalar\n"
@@ -645,7 +647,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data
 
-    # KIRITISH JARAYONINI BEKOR QILISH
     if data == "cancel_input":
         context.user_data.clear()
 
@@ -663,7 +664,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # PASS TANLASH
     if data.startswith("pass:"):
         item = data.split(":", 1)[1]
 
@@ -703,7 +703,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         return
 
-    # PROMOKOD KIRITISH
     if data.startswith("promo:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -729,7 +728,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # BUYURTMANI TASDIQLASH
     if data.startswith("confirm:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -794,7 +792,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # BUYURTMANI BEKOR QILISH
     if data.startswith("cancel:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -821,11 +818,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ADMIN TUGMALARI
     if query.from_user.id != ADMIN_ID:
         return
 
-    # HISOB TO‘LDIRISHNI TASDIQLASH
     if data.startswith("topup_ok:"):
         topup_id = int(data.split(":")[1])
 
@@ -873,7 +868,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # HISOB TO‘LDIRISHNI RAD ETISH
     if data.startswith("topup_no:"):
         topup_id = int(data.split(":")[1])
 
@@ -902,7 +896,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # MARKET SCREENSHOT FEYK
     if data.startswith("fake:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -926,7 +919,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # SKIN YOKI PASS YETKAZISH
     if data.startswith("deliver:"):
         order_id = int(data.split(":")[1])
         order = get_order(order_id)
@@ -962,7 +954,6 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     message = update.message
 
-    # ADMIN MIJOZGA RASM YUBORADI
     if user.id == ADMIN_ID:
         order_id = context.user_data.get(
             "admin_delivery_order"
@@ -1030,7 +1021,6 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # MIJOZ HISOB TO‘LDIRISH CHEKI
     with db() as con:
         topup = con.execute("""
             SELECT * FROM topups
@@ -1072,7 +1062,6 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # MIJOZ GOLD SCREENSHOTI
     with db() as con:
         order = con.execute("""
             SELECT * FROM orders
@@ -1146,7 +1135,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     value = message.text.strip()
 
-    # MENYU TUGMALARI
     if value in (
         "💳 Hisobni to‘ldirish",
         "👤 Profil",
@@ -1169,7 +1157,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         return
 
-    # GOLD PASS ID VA NICK
     if user.id != ADMIN_ID:
         with db() as con:
             pass_order = con.execute("""
@@ -1208,7 +1195,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-    # PROMOKOD
     if context.user_data.get("state") == "promo_code":
         order_id = context.user_data.get(
             "promo_order_id"
@@ -1292,7 +1278,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # HISOB TO‘LDIRISH SUMMASI
     if context.user_data.get("state") == "topup_amount":
         try:
             amount = int(value)
@@ -1349,7 +1334,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # GOLD MIQDORI
     if context.user_data.get("state") == "gold_quantity":
         try:
             quantity = int(value)
